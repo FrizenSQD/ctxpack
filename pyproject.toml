@@ -1,0 +1,55 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "ctxpack"
+version = "1.0.0"
+description = "Smart repository context packer for AI coding agents and LLMs with AST skeleton compression, token budgeting, chunking, and automatic secret redaction."
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.10"
+authors = [
+    { name = "Timur Tugarin", email = "frizin.sqd@mail.ru" },
+]
+keywords = [
+    "llm",
+    "ai-agents",
+    "context-packing",
+    "ast",
+    "code-skeleton",
+    "secret-redaction",
+    "token-budget",
+    "cli",
+]
+classifiers = [
+    "Development Status :: 5 - Production/Stable",
+    "Environment :: Console",
+    "Intended Audience :: Developers",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Topic :: Software Development :: Code Generators",
+    "Topic :: Software Development :: Documentation",
+    "Topic :: Utilities",
+]
+dependencies = []
+
+[project.scripts]
+ctxpack = "ctxpack.cli:main"
+
+[project.urls]
+Homepage = "https://github.com/FrizenSQD/ctxpack"
+Repository = "https://github.com/FrizenSQD/ctxpack"
+Issues = "https://github.com/FrizenSQD/ctxpack/issues"
+Changelog = "https://github.com/FrizenSQD/ctxpack/blob/main/CHANGELOG.md"
+
+[tool.setuptools]
+package-dir = { "" = "src" }
+
+[tool.setuptools.packages.find]
+where = ["src"]
