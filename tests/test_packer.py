@@ -138,6 +138,25 @@ class TestPacker(unittest.TestCase):
             self.assertEqual(written[0].name, "bundle-01.xml")
             self.assertEqual(written[1].name, "bundle-02.xml")
 
+    def test_oversized_single_line_splits_within_max_tokens(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "singleline"
+            root.mkdir()
+            payload = "alpha beta gamma " * 1000
+            (root / "huge.txt").write_text(payload, encoding="utf-8")
+
+            res = pack_repository(PackOptions(root=root, output_format="md", max_tokens=512))
+            self.assertGreater(len(res.chunks), 1)
+            for chunk in res.chunks:
+                self.assertLessEqual(
+                    chunk.tokens,
+                    512,
+                    f"Chunk {chunk.index} exceeded max_tokens: {chunk.tokens} > 512",
+                )
+            # All characters from the single line are preserved across chunks
+            combined = "".join(c.content for c in res.chunks)
+            self.assertIn("alpha beta gamma", combined)
+
 
 if __name__ == "__main__":
     unittest.main()

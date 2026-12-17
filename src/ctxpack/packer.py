@@ -360,16 +360,50 @@ def _render_chunk(
 # ---------------------------------------------------------------------------
 
 
+def _split_long_line(line: str, budget: int) -> list[str]:
+    """Split a single oversized line into lossless pieces each within *budget* tokens."""
+    if estimate_tokens(line) <= budget or len(line) <= 1:
+        return [line]
+
+    pieces: list[str] = []
+    start = 0
+    n = len(line)
+    while start < n:
+        remaining = n - start
+        if estimate_tokens(line[start:]) <= budget:
+            pieces.append(line[start:])
+            break
+        lo, hi = 1, remaining
+        best = 1
+        while lo <= hi:
+            mid = (lo + hi) // 2
+            if estimate_tokens(line[start : start + mid]) <= budget:
+                best = mid
+                lo = mid + 1
+            else:
+                hi = mid - 1
+        pieces.append(line[start : start + best])
+        start += best
+    return pieces
+
+
 def _split_oversized_file(pf: PackedFile, budget: int) -> list[PackedFile]:
-    """Split a single file exceeding *budget* tokens cleanly along line boundaries."""
-    lines = pf.content.splitlines(keepends=True)
-    if len(lines) <= 1:
+    """Split a single file exceeding *budget* tokens along line (or char) boundaries."""
+    raw_lines = pf.content.splitlines(keepends=True)
+    if not raw_lines:
         return [pf]
+
+    safe_budget = max(16, budget)
+    lines: list[str] = []
+    for line in raw_lines:
+        if estimate_tokens(line) > safe_budget:
+            lines.extend(_split_long_line(line, safe_budget))
+        else:
+            lines.append(line)
 
     segments: list[str] = []
     current_lines: list[str] = []
     current_tokens = 0
-    safe_budget = max(32, budget)
 
     for line in lines:
         line_tokens = estimate_tokens(line)
@@ -387,13 +421,14 @@ def _split_oversized_file(pf: PackedFile, budget: int) -> list[PackedFile]:
     if len(segments) <= 1:
         return [pf]
 
+    base_path = pf.rel_path.split(" (part ", 1)[0]
     total_parts = len(segments)
     parts: list[PackedFile] = []
     for idx, seg in enumerate(segments, start=1):
         seg_tokens = estimate_tokens(seg)
         parts.append(
             PackedFile(
-                rel_path=f"{pf.rel_path} (part {idx}/{total_parts})",
+                rel_path=f"{base_path} (part {idx}/{total_parts})",
                 language=pf.language,
                 content=seg,
                 original_bytes=len(seg.encode("utf-8", errors="replace")),
@@ -493,35 +528,68 @@ def _build_chunks(
     if current_group:
         groups.append(current_group)
 
-    total_chunks = len(groups)
-    chunks: list[PackChunk] = []
-    for idx, group in enumerate(groups, start=1):
-        if include_full_tree_in_all or total_chunks == 1:
-            chunk_tree = full_tree
-        else:
-            # Build a compact tree scoped strictly to this chunk's files so
-            # huge repository trees don't blow past small chunk token budgets.
-            base_paths = [f.rel_path.split(" (part ", 1)[0] for f in group]
-            chunk_tree = build_directory_tree(base_paths, root_name=repo_name)
+    # Re-verify rendered chunk token counts and shrink budget if framing/tree pushed any chunk over max_tokens.
+    for _attempt in range(5):
+        total_chunks = len(groups)
+        chunks: list[PackChunk] = []
+        max_seen = 0
+        for idx, group in enumerate(groups, start=1):
+            if include_full_tree_in_all or total_chunks == 1:
+                chunk_tree = full_tree
+            else:
+                base_paths = [f.rel_path.split(" (part ", 1)[0] for f in group]
+                chunk_tree = build_directory_tree(base_paths, root_name=repo_name)
 
-        rendered = _render_chunk(
-            fmt,
-            repo_name=repo_name,
-            tree=chunk_tree,
-            files=group,
-            chunk_index=idx,
-            total_chunks=total_chunks,
-            skeleton_enabled=skeleton_enabled,
-        )
-        chunks.append(
-            PackChunk(
-                index=idx,
+            rendered = _render_chunk(
+                fmt,
+                repo_name=repo_name,
+                tree=chunk_tree,
+                files=group,
+                chunk_index=idx,
                 total_chunks=total_chunks,
-                content=rendered,
-                tokens=estimate_tokens(rendered),
-                files=[f.rel_path for f in group],
+                skeleton_enabled=skeleton_enabled,
             )
-        )
+            rendered_tokens = estimate_tokens(rendered)
+            if rendered_tokens > max_seen:
+                max_seen = rendered_tokens
+            chunks.append(
+                PackChunk(
+                    index=idx,
+                    total_chunks=total_chunks,
+                    content=rendered,
+                    tokens=rendered_tokens,
+                    files=[f.rel_path for f in group],
+                )
+            )
+
+        if max_seen <= max_tokens or available_budget <= 32:
+            return chunks
+
+        overshoot = max_seen - max_tokens
+        available_budget = max(32, available_budget - overshoot - 16)
+        include_full_tree_in_all = False
+
+        expanded = []
+        for pf in files:
+            if pf.packed_tokens + per_file_wrapper > available_budget:
+                expanded.extend(_split_oversized_file(pf, max(16, available_budget - per_file_wrapper)))
+            else:
+                expanded.append(pf)
+
+        groups = []
+        current_group = []
+        current_tokens = 0
+        for pf in expanded:
+            cost = pf.packed_tokens + per_file_wrapper
+            if current_group and (current_tokens + cost) > available_budget:
+                groups.append(current_group)
+                current_group = [pf]
+                current_tokens = cost
+            else:
+                current_group.append(pf)
+                current_tokens += cost
+        if current_group:
+            groups.append(current_group)
 
     return chunks
 
